@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -34,14 +34,14 @@ namespace LuckySpriggull
 
         private sealed class MachineTotals
         {
-            public uint Id;
+            public string Id;
             public DateTime FirstSpin, LastSpin;
             public long Spins, Wins, BonusRows, Jackpots, TotalBet, TotalWon;
             public double BetSquares;   // the sum of each bet squared: how much a run of big bets can swing the result
             public long Profit => TotalBet - TotalWon;
         }
 
-        private readonly Dictionary<uint, MachineTotals> machines = new Dictionary<uint, MachineTotals>();
+        private readonly Dictionary<string, MachineTotals> machines = new Dictionary<string, MachineTotals>(StringComparer.OrdinalIgnoreCase);
         private double expectedReturn = double.NaN, returnVariance;   // from the payout odds (see SetOdds)
         private const string MachinesHeader = "Machine,FirstSpin,LastSpin,Spins,CoinWins,BonusRows,Jackpots,CoinsBet,CoinsPaidOut,HouseProfit,ActualReturnPercent,ExpectedReturnPercent,Verdict,BetSquares";
 
@@ -76,21 +76,21 @@ namespace LuckySpriggull
 
         // ---------- events ----------
 
-        public void Inserted(int player, uint machine, int coins)
+        public void Inserted(int player, string machine, int coins)
         {
             PlayerTotals p = Touch(player);
             p.Inserted += coins;
             Row("Insert", p, machine, coins, "", 0);
         }
 
-        public void TakenBack(int player, uint machine, int coins)
+        public void TakenBack(int player, string machine, int coins)
         {
             PlayerTotals p = Touch(player);
             p.TakenBack += coins;
             Row("TakeBack", p, machine, coins, "", 0);
         }
 
-        public void CashedOut(int player, uint machine, int coins)
+        public void CashedOut(int player, string machine, int coins)
         {
             PlayerTotals p = Touch(player);
             p.CashedOut += coins;
@@ -99,7 +99,7 @@ namespace LuckySpriggull
         }
 
         /// <summary>A finished spin. <paramref name="result"/> is "Loss", e.g. "5x", or e.g. "Bonus: Babu".</summary>
-        public void Spin(int player, uint machine, int bet, string result, long payout, bool win, bool bonus, bool jackpot)
+        public void Spin(int player, string machine, int bet, string result, long payout, bool win, bool bonus, bool jackpot)
         {
             PlayerTotals p = Touch(player);
             p.Spins++;
@@ -156,14 +156,14 @@ namespace LuckySpriggull
             return null;
         }
 
-        private void Row(string kind, PlayerTotals p, uint machine, long coins, string result, long payout)
+        private void Row(string kind, PlayerTotals p, string machine, long coins, string result, long payout)
         {
             DateTime now = DateTime.Now;
             string file = Path.Combine(dir, $"ledger-{now:yyyy-MM}.csv");
             string line = string.Join(",", new[]
             {
                 now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), kind, p.Id.ToString(CultureInfo.InvariantCulture),
-                Csv(p.Name), machine.ToString(CultureInfo.InvariantCulture), coins.ToString(CultureInfo.InvariantCulture), Csv(result),
+                Csv(p.Name), Csv(machine), coins.ToString(CultureInfo.InvariantCulture), Csv(result),
                 payout.ToString(CultureInfo.InvariantCulture), p.Net.ToString(CultureInfo.InvariantCulture),
             });
             Write(() =>
@@ -192,7 +192,7 @@ namespace LuckySpriggull
             foreach (MachineTotals m in machines.Values.OrderBy(x => x.Id))
                 mb.AppendLine(string.Join(",", new[]
                 {
-                    m.Id.ToString(CultureInfo.InvariantCulture), Time(m.FirstSpin), Time(m.LastSpin), N(m.Spins), N(m.Wins), N(m.BonusRows),
+                    Csv(m.Id), Time(m.FirstSpin), Time(m.LastSpin), N(m.Spins), N(m.Wins), N(m.BonusRows),
                     N(m.Jackpots), N(m.TotalBet), N(m.TotalWon), N(m.Profit), Percent(m.TotalWon, m.TotalBet), ExpectedPercent(),
                     Csv(Verdict(m.Spins, m.TotalBet, m.TotalWon, m.BetSquares)), m.BetSquares.ToString("R", CultureInfo.InvariantCulture),
                 }));
@@ -305,7 +305,8 @@ namespace LuckySpriggull
                 foreach (string line in File.ReadAllLines(file).Skip(1))
                 {
                     List<string> f = Split(line);
-                    if (f.Count < 14 || !uint.TryParse(f[0], out uint id)) continue;
+                    if (f.Count < 14 || string.IsNullOrEmpty(f[0])) continue;
+                    string id = f[0];
                     machines[id] = new MachineTotals
                     {
                         Id = id, FirstSpin = ParseTime(f[1]), LastSpin = ParseTime(f[2]), Spins = L(f[3]), Wins = L(f[4]), BonusRows = L(f[5]),

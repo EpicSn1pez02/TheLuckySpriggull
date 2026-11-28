@@ -39,7 +39,7 @@ namespace LuckySpriggull
             toPlayer.y = 0f;
             if (bestDist < float.MaxValue && toPlayer.sqrMagnitude > 0.01f)
                 rotation = Quaternion.LookRotation(toPlayer.normalized, Vector3.up);
-            MelonLoader.MelonLogger.Msg($"[The Lucky Spriggull] Placing a slot machine at {position} ({(ground.collider != null ? "on " + ground.collider.name : "no ground found")}), front facing {rotation * Vector3.forward}.");
+            MelonLoader.MelonLogger.Msg($"Placing a slot machine at {position} ({(ground.collider != null ? "on " + ground.collider.name : "no ground found")}), front facing {rotation * Vector3.forward}.");
         }
     }
 }

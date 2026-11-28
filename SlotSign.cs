@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine;
 
 namespace LuckySpriggull
@@ -137,16 +137,7 @@ namespace LuckySpriggull
             lr.sharedMaterial = BulbMaterial;
             lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 
-            // A warm glow in front, rising and falling with the bulbs.
-            var glow = new GameObject("Sign Glow");
-            glow.transform.SetParent(sign.transform, false);
-            glow.transform.localPosition = new Vector3(0f, 0f, Depth / 2f + 0.25f);
-            var light = glow.AddComponent<Light>();
-            light.type = LightType.Point;
-            light.color = Warm;
-            light.range = 1.6f;
-            light.intensity = 0f;
-            light.shadows = LightShadows.None;
+            // No real-time light: the glowing bulbs are enough, and a light makes every game redraw everything near it.
         }
 
         private static Mesh quad;

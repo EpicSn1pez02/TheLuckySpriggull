@@ -9,7 +9,7 @@ using MelonLoader;
 using MelonLoader.Utils;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(LuckySpriggull.Core), "The Lucky Spriggull", "2.2.0", "Epic")]
+[assembly: MelonInfo(typeof(LuckySpriggull.Core), "The Lucky Spriggull", LuckySpriggull.Core.Version, "Epic")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace LuckySpriggull
@@ -23,6 +23,8 @@ namespace LuckySpriggull
     /// </summary>
     public sealed class Core : MelonMod
     {
+        public const string Version = "2.3.0";
+
         private MelonPreferences_Entry<string> payouts;
         private MelonPreferences_Entry<float> autoSpinSeconds;
         private MelonPreferences_Entry<int> maxBet;
@@ -30,6 +32,9 @@ namespace LuckySpriggull
         private MelonPreferences_Entry<float> nearMissChance;
         private MelonPreferences_Entry<int> bonusPayout;
         private MelonPreferences_Entry<bool> bonusEffects;
+        private MelonPreferences_Entry<string> fireworks;
+        private MelonPreferences_Entry<bool> fireworkSound;
+        private int fireworksCode;
         private readonly Dictionary<string, int> bonusPays = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private List<KeyValuePair<string, float>> bonusTable;   // (creature, chance 0-1)
 
@@ -48,9 +53,9 @@ namespace LuckySpriggull
         private float nextCheck;
 
         /// <summary>Coins one player has put into one machine that haven't been spun yet.</summary>
-        private sealed class Bet { public SlotMachine Machine; public uint MachineId; public int PlayerId; public int Coins; public float SpinAt = float.MaxValue; }
+        private sealed class Bet { public SlotMachine Machine; public string MachineId; public int PlayerId; public int Coins; public float SpinAt = float.MaxValue; }
 
-        private sealed class Payout { public SlotMachine Machine; public uint MachineId; public int PlayerId; public int Amount; public float Next; public int Tries; public string Bonus; }
+        private sealed class Payout { public SlotMachine Machine; public string MachineId; public int PlayerId; public int Amount; public float Next; public int Tries; public string Bonus; public int Primed; public float PrimedAt; }
 
         public override void OnInitializeMelon()
         {
@@ -77,9 +82,24 @@ namespace LuckySpriggull
             nearMissChance = cat.CreateEntry("NearMissChance", 25f,
                 description: "Percent of losing spins shown as a near miss: two Spriggulls, Phantoms, Wyrms or Goteras, and the third reel " +
                              "creeps onto the win line then rolls back off it. Only changes what the reels show; it's still a loss. 0 = off.");
-            debugButton = cat.CreateEntry("DebugButton", true,
+            fireworks = cat.CreateEntry("Fireworks", "normal",
+                description: "Fireworks on a win: 'normal' (8 for the jackpot, 5, 3, and 4 for a bonus row), or a number for always that many (0 = none, up to 40).");
+            fireworkSound = cat.CreateEntry("FireworkSound", true,
+                description: "false = the fireworks are silent (the win jingle still plays).");
+            debugButton = cat.CreateEntry("DebugButton", false,
                 description: "Log where hands are when they're near the lever's knob (for tuning).");
             MoveOldSettings();
+
+            string fw = (fireworks.Value ?? "").Trim();
+            int fwCount = -1;
+            if (fw.Length > 0 && !fw.Equals("normal", StringComparison.OrdinalIgnoreCase) && !int.TryParse(fw, out fwCount))
+            {
+                LoggerInstance.Warning($"Fireworks = '{fw}' isn't 'normal' or a number; using normal.");
+                fwCount = -1;
+            }
+            if (fwCount > SlotMachine.MaxFireworks) { LoggerInstance.Warning($"Fireworks: at most {SlotMachine.MaxFireworks}; using {SlotMachine.MaxFireworks}."); fwCount = SlotMachine.MaxFireworks; }
+            fireworksCode = SlotMachine.EncodeFireworks(fwCount, !fireworkSound.Value);
+            LoggerInstance.Msg($"Fireworks: {(fwCount < 0 ? "normal" : fwCount.ToString())}, {(fireworkSound.Value ? "with" : "without")} their sound.");
 
             table = ParsePayouts(payouts.Value).OrderByDescending(kv => kv.Key).ToList();
             if (table.Count > 4) { LoggerInstance.Warning("Payouts: only four prizes fit the machine (Spriggull, Phantom, Wyrm, Gotera); the smallest extras are ignored."); table = table.Take(4).ToList(); }
@@ -161,8 +181,49 @@ namespace LuckySpriggull
             catch (Exception e) { LoggerInstance.Warning($"Couldn't move the old [{OldSettingsId}] settings ({e.Message}); set them again under [{SettingsId}]."); }
         }
 
+        /// <summary>
+        /// Says exactly which copy of the mod this is (version and a fingerprint of the DLL, so two copies can be told
+        /// apart), and warns about anything else in Mods that could fight it for the machine.
+        /// </summary>
+        private void LogWhoIAm()
+        {
+            string file = null, print = "?";
+            try
+            {
+                file = typeof(Core).Assembly.Location;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (FileStream f = File.OpenRead(file))
+                    print = BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").Substring(0, 12);
+            }
+            catch (Exception) { }
+            LoggerInstance.Msg($"This is The Lucky Spriggull v{Version} ({Path.GetFileName(file ?? "TheLuckySpriggull.dll")}, fingerprint {print}) " +
+                               $"on the {(ApplicationManager.IsHeadless ? "server" : "game")}. Compare the fingerprint with the other side's log: if they differ, the DLLs differ.");
+            try
+            {
+                foreach (MelonBase other in MelonBase.RegisteredMelons)
+                {
+                    if (other == null || other == this) continue;
+                    string n = (other.Info?.Name ?? "") + " " + Path.GetFileName(other.MelonAssembly?.Location ?? "");
+                    if (n.IndexOf("Lucky", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Slot", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Spriggull", StringComparison.OrdinalIgnoreCase) >= 0)
+                        LoggerInstance.Warning($"Another mod that looks like this one is loaded too: {other.Info?.Name} v{other.Info?.Version} ({Path.GetFileName(other.MelonAssembly?.Location ?? "?")}). " +
+                                               "Two copies fight over the slot machine; remove the old one from Mods and restart.");
+                }
+                string mods = Path.GetDirectoryName(file ?? "");
+                if (!string.IsNullOrEmpty(mods) && Directory.Exists(mods))
+                    foreach (string dll in Directory.GetFiles(mods, "*.dll"))
+                    {
+                        string name = Path.GetFileName(dll);
+                        if (string.Equals(dll, file, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (name.IndexOf("LuckySlots", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("Spriggull", StringComparison.OrdinalIgnoreCase) >= 0)
+                            LoggerInstance.Warning($"Mods also has {name}: an old or second copy of this mod. Remove it and restart, or it can take over the slot machine.");
+                    }
+            }
+            catch (Exception e) { LoggerInstance.Warning("Couldn't check for other copies of the mod: " + e.Message); }
+        }
+
         public override void OnLateInitializeMelon()
         {
+            LogWhoIAm();
             try
             {
                 SlotMachine.SetPayouts(table.Select(kv => kv.Key));   // the paytable shows these odds
@@ -174,7 +235,8 @@ namespace LuckySpriggull
             }
             catch (Exception e)
             {
-                LoggerInstance.Error("Slot Machine failed to register; the mod is disabled: " + e);
+                LoggerInstance.Error("Slot Machine failed to register, so the mod is off and slot machines won't spin or show a paytable here: " + e.Message);
+                LoggerInstance.Error("Details: " + e);
             }
         }
 
@@ -220,7 +282,7 @@ namespace LuckySpriggull
         /// </summary>
         private void SpinPressed(SlotMachine m, int presser, float now)
         {
-            uint id = m.Entity != null ? m.Entity.Identifier : 0;
+            string id = SlotMachine.IdOf(m);
             Signal(m, SlotMachine.SignalSpin);   // every game starts its reels now; the result follows
             PickupDock betDock = BetDockOf(m);
             int inBubble = betDock != null && betDock.HasDockedPickup ? betDock.QuantityStored : 0;
@@ -319,7 +381,7 @@ namespace LuckySpriggull
             bool known = lastSlotCount.TryGetValue(machine, out int before);
             if (known && before == q) return;
             lastSlotCount[machine] = q;
-            uint id = machine.Entity != null ? machine.Entity.Identifier : 0;
+            string id = SlotMachine.IdOf(machine);
             if (known && q < before)
             {
                 ledger.TakenBack(NearestPlayer(machine, lastBettor.TryGetValue(machine, out int lb) ? lb : 0), id, before - q);
@@ -385,7 +447,7 @@ namespace LuckySpriggull
                 }
             }
             if (eaten.Count > 5000) eaten.Clear();
-            uint id = machine.Entity != null ? machine.Entity.Identifier : 0;
+            string id = SlotMachine.IdOf(machine);
             foreach (var kv in taken) AddToBet(machine, id, kv.Key, kv.Value, now);
         }
 
@@ -407,6 +469,15 @@ namespace LuckySpriggull
         /// <summary>Coins put into the machine wait in the coin slot (their count shows above it) until the lever is pulled.</summary>
         private readonly Dictionary<SlotMachine, KeyValuePair<int, float>> paytableNext = new Dictionary<SlotMachine, KeyValuePair<int, float>>();
         private readonly HashSet<SlotMachine> paytableWarned = new HashSet<SlotMachine>();
+        private readonly HashSet<SlotMachine> paytableSent = new HashSet<SlotMachine>();
+        /// <summary>The four prize rows, then the fireworks and the server's version (which v2.2 games skip).</summary>
+        private static readonly int[] CarouselRows = { 0, 1, 2, 3, SlotMachine.RowFireworks, SlotMachine.RowVersion, SlotMachine.RowVersionPatch };
+
+        private static int VersionPart(int i)
+        {
+            string[] parts = Version.Split('.');
+            return i < parts.Length && int.TryParse(parts[i], out int n) ? Mathf.Clamp(n, 0, i == 2 ? 99 : 9) : 0;
+        }
 
         /// <summary>
         /// Every game shows this server's payouts: the paytable goes out through the machine's hidden paytable dock one
@@ -414,15 +485,33 @@ namespace LuckySpriggull
         /// </summary>
         private void SendPaytable(SlotMachine machine, float now)
         {
-            int row = 0;
-            if (paytableNext.TryGetValue(machine, out var next)) { if (now < next.Value) return; row = next.Key; }
-            paytableNext[machine] = new KeyValuePair<int, float>((row + 1) % 4, now + 0.75f);
+            int step = 0;
+            if (paytableNext.TryGetValue(machine, out var next)) { if (now < next.Value) return; step = next.Key; }
+            paytableNext[machine] = new KeyValuePair<int, float>((step + 1) % CarouselRows.Length, now + 0.6f);
+            int row = CarouselRows[step];
             SlotDocks.Find(machine, out _, out _, out _, out PickupDock dock);
-            if (dock == null) return;
-            int multiplier = row < table.Count ? table[row].Key : 0;
-            string why = SlotDocks.SetCount(dock, SlotMachine.EncodePaytableRow(row, multiplier));
-            if (why != null && paytableWarned.Add(machine))
-                LoggerInstance.Warning($"Couldn't send the paytable to slot machine {(machine.Entity != null ? machine.Entity.Identifier : 0)} ({why}).");
+            string id = SlotMachine.IdOf(machine);
+            if (dock == null)
+            {
+                if (paytableWarned.Add(machine)) LoggerInstance.Warning($"Couldn't send the paytable to slot machine {id}: it has no paytable dock. Players near it will see SERVER NEEDS UPDATE.");
+                return;
+            }
+            int value = row == SlotMachine.RowFireworks ? fireworksCode
+                      : row == SlotMachine.RowVersion ? VersionPart(0) * 10 + VersionPart(1)
+                      : row == SlotMachine.RowVersionPatch ? VersionPart(2)
+                      : row < table.Count ? table[row].Key : 0;
+            string why = SlotDocks.SetCount(dock, SlotMachine.EncodePaytableRow(row, value));
+            if (why != null)
+            {
+                if (paytableWarned.Add(machine)) LoggerInstance.Warning($"Couldn't send the paytable to slot machine {id} ({why}). Players near it will see SERVER NEEDS UPDATE.");
+            }
+            else if (paytableSent.Add(machine))
+            {
+                Vector3 at = machine.transform.position;
+                LoggerInstance.Msg($"Slot machine {id} is running (at {at.x:0}, {at.y:0}, {at.z:0}; object {(machine.Entity != null ? machine.Entity.Identifier : 0)}). " +
+                                   $"Sending it this server's paytable (v{Version}, protocol {SlotMachine.Protocol}): " +
+                                   string.Join(" / ", table.Select(kv => kv.Key + "x").ToArray()) + ".");
+            }
         }
 
         private readonly Dictionary<SlotMachine, int> lastWinnings = new Dictionary<SlotMachine, int>();
@@ -434,7 +523,10 @@ namespace LuckySpriggull
             if (winnings == null) return;
             int w = winnings.HasDockedPickup ? winnings.QuantityStored : 0;
             if (lastWinnings.TryGetValue(machine, out int had) && w < had)
-                ledger.CashedOut(NearestPlayer(machine, 0), machine.Entity != null ? machine.Entity.Identifier : 0, had - w);
+                {
+                ledger.CashedOut(NearestPlayer(machine, 0), SlotMachine.IdOf(machine), had - w);
+                LoggerInstance.Msg($"Slot machine {SlotMachine.IdOf(machine)}: {had - w} coin(s) taken out of the Winnings ({w} left).");
+            }
             lastWinnings[machine] = w;   // payouts raise it; only drops are pick-ups
         }
 
@@ -453,7 +545,7 @@ namespace LuckySpriggull
             return best;
         }
 
-        private void AddToBet(SlotMachine machine, uint machineId, int player, int coins, float now)
+        private void AddToBet(SlotMachine machine, string machineId, int player, int coins, float now)
         {
             PickupDock betDock = BetDockOf(machine);
             if (betDock == null) { LoggerInstance.Warning($"Slot machine {machineId} has no coin store; {coins} coin(s) lost."); return; }
@@ -480,7 +572,7 @@ namespace LuckySpriggull
             if (m == null) return;
             SlotDocks.Find(m, out _, out _, out PickupDock signal);
             string why = signal == null ? "it has no signal dock" : SlotDocks.SetCount(signal, SlotMachine.SignalCode(++spinSeq, kind));
-            if (why != null) LoggerInstance.Warning($"Couldn't show the result on slot machine {(m.Entity != null ? m.Entity.Identifier : 0)} ({why}); its reels will stop on a loss.");
+            if (why != null) LoggerInstance.Warning($"Couldn't show the result on slot machine {SlotMachine.IdOf(m)} ({why}); its reels will stop on a loss.");
         }
 
         private void ResolveBets(float now)
@@ -564,8 +656,16 @@ namespace LuckySpriggull
                     p.Bonus = null;   // once, even if paying the coins back has to be retried
                 }
                 PickupDock winnings = DocksOf(p.Machine)[1];
-                string why = winnings == null ? "it has no Winnings bubble" : p.Amount <= 0 ? null : PayInto(winnings, p.Amount);
-                if (why == null) { payQueue.RemoveAt(i); continue; }
+                if (p.Amount <= 0) { payQueue.RemoveAt(i); continue; }
+                string why = winnings == null ? "it has no Winnings bubble" : PayInto(winnings, p);
+                if (why == null)
+                {
+                    lastWinnings[p.Machine] = winnings.HasDockedPickup ? winnings.QuantityStored : 0;   // a payout, not a pick-up
+                    LoggerInstance.Msg($"Paid {p.Amount} coin(s) to player {p.PlayerId} in slot machine {p.MachineId}'s Winnings (it now holds {lastWinnings[p.Machine]}).");
+                    payQueue.RemoveAt(i);
+                    continue;
+                }
+                if (why == Primed) { p.Next = now + 0.25f; continue; }   // the first coin is in; the rest follow in a moment
 
                 // Keep retrying rather than lose the win.
                 p.Next = now + 1f;
@@ -574,20 +674,39 @@ namespace LuckySpriggull
             }
         }
 
-        /// <summary>Adds coins to the dock. Returns null on success, or why it failed.</summary>
-        private static string PayInto(PickupDock dock, int amount)
+        private const string Primed = "primed";
+
+        /// <summary>
+        /// Adds the payout's coins to the Winnings. Returns null when they're all in, <see cref="Primed"/> when only the
+        /// first coin went in (the rest go on top next time), or why it failed.
+        /// An empty bubble gets one coin first and then the rest added to it: docking a big stack (2,000+ coins) into an
+        /// empty bubble in one go didn't show on players' games until the next win changed the count.
+        /// </summary>
+        private string PayInto(PickupDock dock, Payout p)
         {
             if (dock.HasDockedPickup && dock.QuantityStored > 0)
             {
-                dock.QuantityStored += amount;
+                dock.QuantityStored += p.Amount - p.Primed;
+                p.Primed = 0;
                 return null;
+            }
+            if (p.Primed > 0)
+            {
+                // The first coin hasn't shown up in the bubble yet: give it a moment. If it still isn't there, someone
+                // took it out (it counts as paid) and the rest starts again with a new first coin.
+                if (Time.time - p.PrimedAt < 3f) return Primed;
+                p.Amount -= p.Primed;
+                p.Primed = 0;
+                if (p.Amount <= 0) return null;
             }
             NetworkEntity coin = SpawnHelper.SpawnUnchunked(CommonPrefabs.CoinPrefab, SpawnData.Default);
             if (coin == null || coin.CommonPickup == null) return "couldn't spawn a coin";
-            PickupDock.AllowedResult r = coin.CommonPickup.DockInto(null, dock, amount, isInstantMovementForced: true);
-            if (r == PickupDock.AllowedResult.Ok) return null;
-            coin.SceneDestroy();
-            return "the bubble refused the coins: " + r;
+            PickupDock.AllowedResult r = coin.CommonPickup.DockInto(null, dock, 1, isInstantMovementForced: true);
+            if (r != PickupDock.AllowedResult.Ok) { coin.SceneDestroy(); return "the bubble refused the coins: " + r; }
+            if (p.Amount <= 1) return null;
+            p.Primed = 1;
+            p.PrimedAt = Time.time;
+            return Primed;
         }
 
         /// <summary>Which result shows when several bets on one machine finish together: any win, then a bonus, then a loss.</summary>

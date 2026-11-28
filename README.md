@@ -16,9 +16,10 @@ spawn <player> 21251
    - Drop coins into the slot.
    - Or hold a coin pouch over it, and it empties in.
    - Changed your mind? Reach in and grab coins back out before you pull the lever.
+   - Only the player standing at the machine can take coins out of the slot or the Winnings, so nobody can reach past you and grab your bet or your win.
 2. **Pull the lever:** grab the gold ball and pull it down toward you.
 3. **The reels spin** and stop on the result.
-4. **Collect your winnings:** a win plays fireworks, flashing lights and the quest-complete jingle. Then the coins drop into the Winnings bubble on the tray. Nothing is ever dropped on the ground, and the tray only lets coins be taken out.
+4. **Collect your winnings:** a win plays fireworks, flashing bulbs and the quest-complete jingle. Then the coins drop into the Winnings bubble on the tray. Nothing is ever dropped on the ground, and the tray only lets coins be taken out.
 
 ### Prizes (default odds)
 
@@ -54,6 +55,20 @@ Bonus chances come out of the losing spins, so they don't change the prize odds.
 
 The server does the betting, spinning and paying. Each game animates the reels, lights and fireworks for itself.
 
+**Version check.** The server and every player must run the same version. If they don't, the machine's paytable says who needs to update, and its reels stay still until they match. The server still takes bets and pays out correctly.
+
+| The machine says | Meaning |
+|---|---|
+| **SERVER NEEDS UPDATE** | The server's copy is older than this player's, or the server isn't running the mod. The server owner installs the same DLL and restarts the server. |
+| **UPDATE YOUR MOD** | This player's copy is older than the server's. Replace the DLL in this game's `Mods` folder. |
+
+**When something's wrong, the logs say why** (`MelonLoader/Latest.log`):
+
+- At start, both sides log `This is The Lucky Spriggull v… (fingerprint …)`. If the server's fingerprint and a player's differ, they have different DLLs.
+- Both sides warn if Mods also holds an old copy (such as `LuckySlots.dll`). An old copy can take over the machine. If the machine's number is already taken, the server's log names the mod that has it.
+- The server logs `Slot machine ABCD is running …` once per machine, as it starts sending that machine's paytable.
+- A player's log says when the server's paytable arrived, which version the server runs, and whether that matches. If a lever pull gets no answer from the server, it explains the likely cause.
+
 ## Settings
 
 Settings are on the server, in `UserData/MelonPreferences.cfg` under `[LuckySpriggull]`. Only edit them while the server is closed: the server rewrites this file when it shuts down.
@@ -72,11 +87,17 @@ Settings are on the server, in `UserData/MelonPreferences.cfg` under `[LuckySpri
 | `NearMissChance` | `25` | Percent of losing spins shown as a near miss: two big-prize symbols, then the third reel creeps onto the win line and rolls back off it. It's still a loss; 0 turns it off. |
 | `MaxBet` | `0` | The most coins one spin can take. 0 means no limit. |
 | `AutoSpinSeconds` | `0` | 0 means only the lever spins. Above 0, it also spins automatically this many seconds after the last coin goes in. |
+| `Fireworks` | `normal` | Fireworks on a win. `normal` is 8 for the jackpot, then 5 and 3, and 4 for a bonus row. A number means always that many (`0` = none, at most 40). |
+| `FireworkSound` | `true` | `false` makes the fireworks silent. The win jingle still plays. |
 | `DebugButton` | `false` | Logs where hands are near the lever, for tuning. |
 
 The game may cap how high a stat like speed or damage can go. If it does, the server log says what the player actually got.
 
 **Testing a result:** set its chance to 100 (for example `Payouts = "20x:100"` or `Bonuses = "Turabada:100"`), and every spin will land on it.
+
+## Machine IDs
+
+Each machine shows a four-letter ID (for example `ID KXRT`) across the top of its back. The server's log and the ledger use the same ID. It comes from where the machine stands, so it stays the same across restarts, and it changes if the machine is moved.
 
 ## Casino ledger
 

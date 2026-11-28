@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -23,6 +23,8 @@ namespace LuckySpriggull
     {
         public const string Name = "Slot Machine";
         public const uint PrefabHash = 21251;   // fixed: placed machines are saved by this number
+        /// <summary>The machine's own root part's number: fixed, so it's the same on the server and every game (the docks are 1, 2, 3...).</summary>
+        private const int RootEntityHash = 21251;
 
         // Layout (metres, local space).
         private const float W = 0.56f, D = 0.44f, BaseH = 0.12f, CabTop = 1.58f;   // tall enough for the paytable and the sign between the screen and the topper
@@ -133,8 +135,6 @@ namespace LuckySpriggull
                 ring.Add(b);
             }
             bulbs = ring.ToArray();
-            signGlow = transform.Find("Visual/Sign/Sign Glow")?.GetComponent<Light>();
-            frontGlow = transform.Find("Visual/Glow")?.GetComponent<Light>();
             var glows = new List<Renderer>();
             for (int i = 0; ; i++)
             {
@@ -145,6 +145,8 @@ namespace LuckySpriggull
             rowGlows = glows.ToArray();
             if (!ApplicationManager.IsHeadless && !trianglesLogged) triangleLogAt = Time.time + 3f;   // once the labels have drawn
             if (!ApplicationManager.IsHeadless) RefreshLabels();
+            AddGrabFilters();
+            loadedAt = Time.time;
         }
 
         private void OnEnable() => all.Add(this);
@@ -157,11 +159,9 @@ namespace LuckySpriggull
 
         private const float PressCheckRange = 3f;   // nobody further than this can be pressing the button
         private const float AnimateRange = 25f;     // past this the lights and sign aren't worth animating
-        private const float LightRange = 10f;       // the real lights only switch on within this distance
 
         private float nextRangeCheck;
-        private bool playerInReach, viewerNear = true, viewerClose = true;
-        private Light frontGlow;
+        private bool playerInReach, viewerNear = true;
 
         /// <summary>A few times a second: is any player near enough to press, and how far is this game's own view?</summary>
         private void CheckRanges(float now)
@@ -182,10 +182,9 @@ namespace LuckySpriggull
                 Camera cam = Camera.main;
                 float d = cam != null ? (cam.transform.position - here).magnitude : 0f;
                 viewerNear = d <= AnimateRange;
-                viewerClose = d <= LightRange;
-                if (frontGlow != null && frontGlow.enabled != viewerClose) frontGlow.enabled = viewerClose;
-                if (signGlow != null && signGlow.enabled != viewerClose) signGlow.enabled = viewerClose;
-                if (viewerNear) { ShowBet(); ShowPaytable(); }
+                ShowPaytable();   // always: it's cheap, and the diagnostics need it
+                if (viewerNear) { ShowBet(); ShowMachineId(); }
+                CheckHealth(now);
             }
         }
 
@@ -215,8 +214,9 @@ namespace LuckySpriggull
             if (playerInReach && DetectPull(now, out int puller) && now - lastPress >= PressCooldown)
             {
                 lastPress = now;
+                if (!ApplicationManager.IsHeadless && !NetworkSceneManager.IsServer && !versionMismatch) pulledAt = now;
                 try { Pressed?.Invoke(this, puller); }
-                catch (Exception e) { MelonLogger.Error("[The Lucky Spriggull] Lever pull handler failed: " + e); }
+                catch (Exception e) { MelonLogger.Error("Lever pull handler failed: " + e); }
             }
             if (!playerInReach) holder = null;
             AnimateLever(Time.deltaTime);
@@ -231,13 +231,10 @@ namespace LuckySpriggull
                 {
                     AnimateBulbs(now);
                     AnimateRowGlow(now);
-                    float sign = SlotSign.Animate(now);
-                    if (signGlow != null && viewerClose) signGlow.intensity = 1.4f * sign;
+                    SlotSign.Animate(now);
                 }
             }
         }
-
-        private Light signGlow;
 
         // ---------- triangle count (logged once per game, a few seconds after the first machine appears) ----------
 
@@ -265,11 +262,11 @@ namespace LuckySpriggull
                     drawn[part] = (drawn.TryGetValue(part, out long t) ? t : 0) + tris;
                     total += tris;
                 }
-                MelonLogger.Msg($"[The Lucky Spriggull] Triangles drawn by one machine: {total:N0} (" +
+                MelonLogger.Msg($"Triangles drawn by one machine: {total:N0} (" +
                     string.Join(", ", drawn.Select(kv => $"{kv.Key} {kv.Value:N0}").ToArray()) +
                     $"). Hidden reel copies in memory, not drawn: {hidden:N0}.");
             }
-            catch (Exception e) { MelonLogger.Warning("[The Lucky Spriggull] Couldn't count triangles: " + e.Message); }
+            catch (Exception e) { MelonLogger.Warning("Couldn't count triangles: " + e.Message); }
         }
 
         private string PartOf(Transform t)
@@ -280,7 +277,7 @@ namespace LuckySpriggull
                 if (n.StartsWith("Reel Slot")) return "reel symbols";
                 if (n == "Sign") return "sign";
                 if (n.StartsWith("Glyph ")) return "glyphs";
-                if (n.StartsWith(LabelPrefix) || n.StartsWith(AmountName)) return "lettering";
+                if (n.StartsWith(LabelPrefix) || n.StartsWith(AmountName) || n == MachineIdName || n == BetCountName) return "lettering";
                 if (n.StartsWith("Bulb ")) return "bulbs";
                 if (n.EndsWith(SlotDocks.InName) || n.EndsWith(SlotDocks.OutName) || n.EndsWith(SlotDocks.BetName) || n.EndsWith(SlotDocks.SignalName)) return "coin bubbles";
             }
@@ -335,6 +332,8 @@ namespace LuckySpriggull
             if (lastSignal < 0 || now < signalsFrom) { lastSignal = code; return; }
             if (code == lastSignal) return;
             lastSignal = code;
+            pulledAt = -1f;
+            signalsSeen++;
             if (code < 100) return;   // not a result code (the dock's coins being set up)
             int kind = code % 100;
             if (kind == SignalSpin) { StartSpin(now); return; }
@@ -482,8 +481,9 @@ namespace LuckySpriggull
 
         private readonly List<Spark> sparks = new List<Spark>();
         private readonly List<KeyValuePair<float, Vector3>> rocketsToLaunch = new List<KeyValuePair<float, Vector3>>();
-        private Light flash;
-        private float flashUntil;
+        /// <summary>From the server: 0 = not heard yet or "normal" (8/5/3/4 by prize), else that many fireworks plus one.</summary>
+        private int fireworksSetting;
+        private bool fireworkSoundMuted;
 
         private void Celebrate(float now)
         {
@@ -493,6 +493,7 @@ namespace LuckySpriggull
             glowRow = prize ? spinMultiplier - 1 : -1;   // a win's result is its paytable row
             WinSound.Play(this);
             int rockets = !prize ? 4 : spinMultiplier == 1 ? 8 : spinMultiplier == 2 ? 5 : 3;   // bigger prize, bigger show
+            if (fireworksSetting > 0) rockets = Math.Min(fireworksSetting - 1, MaxFireworks);     // the server's Fireworks setting
             for (int i = 0; i < rockets; i++)
             {
                 Vector3 from = new Vector3(UnityEngine.Random.Range(-0.22f, 0.22f), Lift + CabTop + TopperH + 0.03f, -0.02f);   // from the top of the topper
@@ -530,18 +531,11 @@ namespace LuckySpriggull
                 float k = s.IsRocket ? 1f : 1f - age / s.Life;      // sparks shrink away
                 s.T.localScale = Vector3.one * s.Size * Mathf.Max(k, 0.05f);
             }
-
-            if (flash != null)
-            {
-                float left = flashUntil - now;
-                flash.intensity = left > 0f ? 4f * left / 0.4f : 0f;
-                flash.enabled = left > 0f;
-            }
         }
 
         private void Burst(Vector3 at, float now)
         {
-            WinSound.PlayFirework(gameObject, at);
+            if (!fireworkSoundMuted) WinSound.PlayFirework(gameObject, at);
             Material colour = sparkMats[UnityEngine.Random.Range(0, sparkMats.Length)];
             for (int i = 0; i < 26; i++)   // enough sparks for a full burst, without the extra objects
             {
@@ -550,18 +544,6 @@ namespace LuckySpriggull
                 Material m = UnityEngine.Random.value < 0.8f ? colour : bulbOn;
                 AddSpark(at, v, UnityEngine.Random.Range(0.7f, 1.2f), 0.014f, m, rocket: false, now);
             }
-            if (flash == null)
-            {
-                var go = new GameObject("Slot Firework Flash");
-                go.transform.SetParent(transform, false);
-                flash = go.AddComponent<Light>();
-                flash.type = LightType.Point;
-                flash.range = 3f;
-                flash.shadows = LightShadows.None;
-            }
-            flash.transform.position = at;
-            flash.color = colour.HasProperty("_Color") ? colour.color : Color.white;
-            flashUntil = now + 0.4f;
         }
 
         private void AddSpark(Vector3 at, Vector3 velocity, float life, float size, Material mat, bool rocket, float now)
@@ -768,7 +750,8 @@ namespace LuckySpriggull
         {
             PrefabManager.PrepareSpawnSetups();
             if (PrefabManager.Exists(PrefabHash))
-                throw new InvalidOperationException($"Prefab hash {PrefabHash} is already used by another mod.");
+                throw new InvalidOperationException($"Prefab {PrefabHash} is already used by {OwnerOf(PrefabManager.GetPrefab(PrefabHash))}. " +
+                    "Usually that's an old copy of this mod (LuckySlots.dll, or a second TheLuckySpriggull.dll) in the Mods folder: remove it and restart.");
 
             if (staging == null)
             {
@@ -796,18 +779,43 @@ namespace LuckySpriggull
             ApplyPrefabAttributes(entity);
             ApplyPrefabAttributes(prefab);
             typeof(NetworkPrefab).GetField("hash", Inst).SetValue(prefab, (int)PrefabHash);
+            // The machine's root part gets a fixed number too. Left at 0, the game would make one up from the object's
+            // instance id, which differs between the server and each player's game, and could clash with a dock's.
+            // (OnValidate only checks it now: a number in 1-65535 is kept as it is.)
+            FieldInfo entityHash = typeof(NetworkEntity).GetField("hash", Inst);
+            entityHash.SetValue(entity, RootEntityHash);
             prefab.Initialize();
             entity.OnValidate();
             typeof(PrefabManager).GetMethod("AddToPrefabMap", Stat).Invoke(null, new object[] { new[] { prefab } });
 
             if (prefab.Hash != PrefabHash) throw new InvalidOperationException("Slot Machine prefab hash did not stick.");
+            if ((int)entityHash.GetValue(entity) != RootEntityHash) throw new InvalidOperationException("Slot Machine root entity hash did not stick.");
+            int[] partHashes = root.GetComponentsInChildren<NetworkEntity>(true).Select(e => (int)entityHash.GetValue(e)).ToArray();
+            if (partHashes.Distinct().Count() != partHashes.Length)
+                throw new InvalidOperationException("Slot Machine parts share a hash: " + string.Join(", ", partHashes.Select(h => h.ToString()).ToArray()));
+            log.Msg("Network parts (root first): " + string.Join(", ", partHashes.Select(h => h.ToString()).ToArray()));
             log.Msg($"Registered structure: {Name} (prefab {PrefabHash}). Spawn it with: spawn <player> {PrefabHash}");
+        }
+
+        /// <summary>Who made a prefab: its name, and the mod assembly its own components come from (if any).</summary>
+        private static string OwnerOf(NetworkPrefab p)
+        {
+            if (p == null) return "something else";
+            string game = typeof(NetworkPrefab).Assembly.GetName().Name;
+            var mods = p.GetComponentsInChildren<MonoBehaviour>(true)
+                .Where(b => b != null)
+                .Select(b => b.GetType().Assembly)
+                .Where(a => a != typeof(NetworkPrefab).Assembly && a != typeof(MonoBehaviour).Assembly && !a.GetName().Name.StartsWith("Unity") && !a.GetName().Name.StartsWith("Alta"))
+                .Select(a => System.IO.Path.GetFileName(a.Location ?? a.GetName().Name))
+                .Distinct().ToArray();
+            return $"'{p.name}'" + (mods.Length > 0 ? " from " + string.Join(", ", mods) : " (a game prefab, or a mod that built it from game parts)");
         }
 
         // ---------- labels in the game's own lettering ----------
 
         private const string LabelPrefix = "Game Label ";
         private const string BetCountName = "Bet Count";
+        private const string MachineIdName = "Machine ID";
 
         /// <summary>
         /// COINS, SPIN and WINNINGS written with the game's own text renderer (the one that shows the count on a dock
@@ -841,6 +849,10 @@ namespace LuckySpriggull
             Transform betCount = root.transform.Find(LabelPrefix + "0");
             if (betCount != null) betCount.name = BetCountName;
             Label(root, donor, "BET", counter + new Vector3(0f, 0f, -0.07f), flat, scale * 0.36f, letters, letterMaterial, brass);
+            // The machine's ID (the same code the server's log and ledger use), across the top of the cabinet's back.
+            Label(root, donor, "ID", new Vector3(0f, Lift + CabTop - 0.07f, -D / 2f - 0.003f), Quaternion.Euler(0f, 180f, 0f) * facing, scale * 0.3f, letters, letterMaterial, brass);
+            Transform idLabel = root.transform.Find(LabelPrefix + "ID");
+            if (idLabel != null) idLabel.name = MachineIdName;
             // INSERT COINS on the sloped front face of the gold slot ring, tilted back to lie on it.
             // Underneath the coin box, where nobody standing up will see it.
             {
@@ -958,7 +970,7 @@ namespace LuckySpriggull
                         tr.Text = text;
                         tr.Refresh(isForced: true);
                     }
-                    catch (Exception e) { MelonLogger.Warning("[The Lucky Spriggull] A label couldn't draw: " + e.Message); }
+                    catch (Exception e) { MelonLogger.Warning("A label couldn't draw: " + e.Message); }
             }
         }
 
@@ -1003,7 +1015,15 @@ namespace LuckySpriggull
         /// protocol x 10,000 + row x 100 + multiplier (row 0 = the top prize; multiplier 0 = no such prize).
         /// </summary>
         public static int EncodePaytableRow(int row, int multiplier) =>
-            Protocol * 10000 + Mathf.Clamp(row, 0, 3) * 100 + Mathf.Clamp(multiplier, 0, 99);
+            Protocol * 10000 + Mathf.Clamp(row, 0, 99) * 100 + Mathf.Clamp(multiplier, 0, 99);
+
+        // Extra rows after the four prizes (v2.2 games only read rows 0-3, so they skip these):
+        /// <summary>Fireworks: 0 = normal (by prize), n + 1 = always n; plus 50 when their bang is muted.</summary>
+        public const int RowFireworks = 8;
+        /// <summary>The server's version: major x 10 + minor (2.3 = 23), then the patch number.</summary>
+        public const int RowVersion = 9, RowVersionPatch = 10;
+        public const int MaxFireworks = 40;
+        public static int EncodeFireworks(int count, bool muted) => (count < 0 ? 0 : Math.Min(count, MaxFireworks) + 1) + (muted ? 50 : 0);
 
         private const string AmountName = "Paytable Amount ";
         private PickupDock paytableDock;
@@ -1028,13 +1048,18 @@ namespace LuckySpriggull
                 // Nothing yet. Give the server a few seconds to sync before deciding it's an old version.
                 if (Time.time < signalsFrom + 6f) return;
                 paytableShown = code;
-                ShowMismatch("the server's copy of the mod is older than this one");
+                ShowMismatch(serverOlder: true, code == 0
+                    ? "the server sent no paytable at all, so its copy of the mod is older than v2.2 (or it isn't running the mod)"
+                    : $"the server sent {code}, which isn't a paytable code, so its copy of the mod is older than v2.2");
                 return;
             }
             paytableShown = code;
             if (version != Protocol)
             {
-                ShowMismatch(version > Protocol ? "this game's copy of the mod is older than the server's" : "the server's copy of the mod is older than this one");
+                bool serverOlder = version < Protocol;
+                ShowMismatch(serverOlder, serverOlder
+                    ? $"the server's copy of the mod is older than this one (it speaks version {version}, this game speaks {Protocol})"
+                    : $"this game's copy of the mod is older than the server's (the server speaks version {version}, this game speaks {Protocol})");
                 return;
             }
             if (versionMismatch)
@@ -1043,19 +1068,170 @@ namespace LuckySpriggull
                 for (int k = 0; k < 4; k++) SetAmount(k, "");   // clear the warning; the rows fill in as they arrive
             }
             int row = (code % 10000) / 100, multiplier = code % 100;
+            if (firstPaytableAt < 0f)
+            {
+                firstPaytableAt = Time.time;
+                MelonLogger.Msg($"Slot machine {MachineId}: the server's paytable arrived {Time.time - loadedAt:0.0} s after it loaded (protocol {version}).");
+            }
             if (row < 4) SetAmount(row, multiplier > 0 ? multiplier + "X" : "");
+            else if (row == RowFireworks)
+            {
+                fireworksSetting = multiplier % 50;
+                fireworkSoundMuted = multiplier >= 50;
+            }
+            else if (row == RowVersion) serverVersionMajorMinor = multiplier;
+            else if (row == RowVersionPatch) serverVersionPatch = multiplier;
+            if (serverVersionMajorMinor >= 0 && serverVersionPatch >= 0 && !serverVersionLogged)
+            {
+                serverVersionLogged = true;
+                string server = $"{serverVersionMajorMinor / 10}.{serverVersionMajorMinor % 10}.{serverVersionPatch}";
+                if (server == Core.Version)
+                    MelonLogger.Msg($"Slot machine {MachineId}: the server runs v{server}, the same as this game.");
+                else
+                    MelonLogger.Warning($"Slot machine {MachineId}: the server runs v{server} and this game runs v{Core.Version}. " +
+                        "They still work together, but install the same version everywhere to be safe.");
+            }
         }
 
-        private void ShowMismatch(string why)
+        private int serverVersionMajorMinor = -1, serverVersionPatch = -1;
+        private bool serverVersionLogged, oldServerLogged, silentLogged;
+        private float loadedAt, firstPaytableAt = -1f, pulledAt = -1f;
+        private int signalsSeen;
+
+        /// <summary>
+        /// Plain-words diagnostics in this game's log, once each: the server is too old to say its version, or a lever
+        /// pull got no answer at all (the server isn't running the mod for this machine).
+        /// </summary>
+        private void CheckHealth(float now)
+        {
+            if (firstPaytableAt >= 0f && !serverVersionLogged && !oldServerLogged && now > firstPaytableAt + 12f && !versionMismatch)
+            {
+                oldServerLogged = true;
+                MelonLogger.Warning($"Slot machine {MachineId}: the server sends its paytable but not its version, so it runs v2.2.x " +
+                    $"and this game runs v{Core.Version}. They work together, but install the same version everywhere to be safe.");
+            }
+            if (pulledAt > 0f && now > pulledAt + 4f)
+            {
+                pulledAt = -1f;
+                if (silentLogged) return;
+                silentLogged = true;
+                MelonLogger.Warning($"Slot machine {MachineId}: the lever was pulled but the server never answered " +
+                    $"(its result dock hasn't changed{(signalsSeen == 0 ? " since this game loaded the machine" : "")}). " +
+                    (firstPaytableAt < 0f
+                        ? "It has never sent a paytable either, so the server isn't running The Lucky Spriggull for this machine. Check the server's log for " +
+                          "'Registered structure: Slot Machine' and for 'already used by', which names another mod (such as an old LuckySlots.dll) holding prefab " + PrefabHash + "."
+                        : "It does send a paytable, so the mod is running there: check the server's log for an error around the time of the pull."));
+            }
+        }
+
+        // ---------- the machine's ID ----------
+
+        private const string IdLetters = "ABCDEFGHJKLMNPRSTUVWXYZ";   // no I, O or Q, so it reads clearly
+        private string machineId;
+        private Vector3 machineIdFrom = new Vector3(float.NaN, 0f, 0f);
+
+        /// <summary>
+        /// A short code for this machine, the same on the server and every game: made from where it stands (to the
+        /// nearest half metre). The game renumbers its objects every restart, so their numbers can't be used.
+        /// </summary>
+        public string MachineId
+        {
+            get
+            {
+                Vector3 p = transform.position;
+                if (machineId == null || p != machineIdFrom) { machineIdFrom = p; machineId = IdFor(p); }
+                return machineId;
+            }
+        }
+
+        public static string IdOf(SlotMachine m) => m != null ? m.MachineId : "?";
+
+        private static string IdFor(Vector3 p)
+        {
+            unchecked
+            {
+                uint h = 2166136261;
+                foreach (int v in new[] { Mathf.RoundToInt(p.x * 2f), Mathf.RoundToInt(p.y * 2f), Mathf.RoundToInt(p.z * 2f) })
+                    for (int b = 0; b < 4; b++) { h ^= (uint)(v >> (8 * b)) & 0xFF; h *= 16777619; }
+                var c = new char[4];
+                for (int i = 0; i < 4; i++) { c[i] = IdLetters[(int)(h % (uint)IdLetters.Length)]; h /= (uint)IdLetters.Length; }
+                return new string(c);
+            }
+        }
+
+        private TextRenderer idText;
+        private string idShown;
+
+        private void ShowMachineId()
+        {
+            if (idText == null) idText = transform.Find(MachineIdName)?.GetComponent<TextRenderer>();
+            if (idText == null) return;
+            string id = MachineId;
+            if (id == idShown) return;
+            idShown = id;
+            try { idText.gameObject.SetActive(true); idText.SetVisibility(true); idText.Text = "ID " + id; idText.Refresh(isForced: true); } catch (Exception) { }
+        }
+
+        // ---------- only the player at the machine can take its coins ----------
+
+        /// <summary>Where the player stands to play (local), and how much closer someone else must be to take coins.</summary>
+        private static readonly Vector3 PlayerSpotLocal = new Vector3(0f, 0f, D / 2f + 0.65f);
+        private const float GrabTolerance = 0.35f;
+        private static bool grabBlockLogged;
+
+        /// <summary>
+        /// The coin slot and the Winnings bubble only let the player standing nearest the machine take coins out, so
+        /// nobody can reach past them and grab their bet or their winnings. (Each game checks its own hands; everyone has the mod.)
+        /// </summary>
+        private void AddGrabFilters()
+        {
+            SlotDocks.Find(this, out PickupDock coinIn, out PickupDock winnings);
+            if (coinIn != null) coinIn.InteractionFilter += OnlyThePlayer;
+            if (winnings != null) winnings.InteractionFilter += OnlyThePlayer;
+        }
+
+        private void OnlyThePlayer(Interactor interactor, Interactable interactable, ref bool result)
+        {
+            if (!result) return;
+            try
+            {
+                PlayerController me = interactor?.Controller?.PlayerController;
+                if (me == null || me.Head == null) return;
+                Vector3 spot = transform.TransformPoint(PlayerSpotLocal);
+                float mine = Flat(me.Head.position - spot);
+                foreach (Alta.Networking.Scripts.Player.IPlayer ip in global::Player.AllPlayers)
+                {
+                    PlayerController pc = (ip as global::Player)?.PlayerController;
+                    if (pc == null || pc == me || pc.Head == null) continue;
+                    if (Flat(pc.Head.position - spot) + GrabTolerance < mine)
+                    {
+                        result = false;
+                        if (!grabBlockLogged) { grabBlockLogged = true; MelonLogger.Msg($"Slot machine {MachineId}: only the player standing at the machine can take its coins."); }
+                        return;
+                    }
+                }
+            }
+            catch (Exception) { }   // never block a grab because of an error
+        }
+
+        private static float Flat(Vector3 v) { v.y = 0f; return v.magnitude; }
+
+        /// <summary>
+        /// The paytable says which side needs the update: SERVER NEEDS UPDATE when the server's copy is older (or it
+        /// sends nothing), UPDATE YOUR MOD when this game's copy is older. The reels stay still until they match.
+        /// </summary>
+        private void ShowMismatch(bool serverOlder, string why)
         {
             versionMismatch = true;
             spinning = false;
-            string[] words = { "UPDATE", "YOUR", "MOD", "" };
+            string[] words = serverOlder ? new[] { "SERVER", "NEEDS", "UPDATE", "" } : new[] { "UPDATE", "YOUR", "MOD", "" };
             for (int i = 0; i < 4; i++) SetAmount(i, words[i]);
             if (!mismatchLogged)
             {
                 mismatchLogged = true;
-                MelonLogger.Warning($"[The Lucky Spriggull] This slot machine can't be shown correctly: {why}. Everyone (server and players) needs the same version of TheLuckySpriggull.dll.");
+                MelonLogger.Warning($"This slot machine can't be shown correctly: {why}. " +
+                    (serverOlder ? "The server owner needs to install the same version of TheLuckySpriggull.dll as players (and restart the server)."
+                                 : "Update TheLuckySpriggull.dll in this game's Mods folder to the server's version."));
             }
         }
 
@@ -1064,7 +1240,7 @@ namespace LuckySpriggull
             TextRenderer tr = transform.Find(AmountName + row)?.GetComponent<TextRenderer>();
             if (tr == null) return;
             try { tr.Text = text; tr.Refresh(isForced: true); }
-            catch (Exception e) { MelonLogger.Warning("[The Lucky Spriggull] Couldn't update the paytable: " + e.Message); }
+            catch (Exception e) { MelonLogger.Warning("Couldn't update the paytable: " + e.Message); }
         }
 
         private static void SetField(object target, string field, object value)
@@ -1353,16 +1529,7 @@ namespace LuckySpriggull
                 UnityEngine.Object.DestroyImmediate(rim.GetComponent<BoxCollider>());   // open inside, so the bubble can be reached
             }
 
-            // A warm glow on the front.
-            var glow = new GameObject("Glow");
-            glow.transform.SetParent(v.transform, false);
-            glow.transform.localPosition = new Vector3(0, 1.0f, front + 0.35f);
-            var light = glow.AddComponent<Light>();
-            light.type = LightType.Point;
-            light.color = new Color(1f, 0.8f, 0.5f);
-            light.range = 1.3f;
-            light.intensity = 0.7f;
-            light.shadows = LightShadows.None;
+            // No real-time lights anywhere on the machine: each one makes every game redraw everything it touches.
 
             foreach (Transform t in v.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = layer;
         }
@@ -1676,7 +1843,7 @@ namespace LuckySpriggull
             }
             catch (Exception e)
             {
-                MelonLogger.Warning($"[The Lucky Spriggull] Couldn't read {mat.name}'s texture ({e.Message}); using it whole.");
+                MelonLogger.Warning($"Couldn't read {mat.name}'s texture ({e.Message}); using it whole.");
                 return whole;
             }
         }

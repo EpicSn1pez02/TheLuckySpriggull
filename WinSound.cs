@@ -15,7 +15,7 @@ namespace LuckySpriggull
         {
             if (ApplicationManager.IsHeadless) return;
             try { SoundEffect.QuestCompleted.Resolve(at.gameObject)?.PlayAtObject(at); }
-            catch (Exception e) { MelonLogger.Warning("[The Lucky Spriggull] Couldn't play the win sound: " + e.Message); }
+            catch (Exception e) { MelonLogger.Warning("Couldn't play the win sound: " + e.Message); }
         }
 
         /// <summary>The game's own firework bang, for each burst.</summary>
@@ -23,7 +23,7 @@ namespace LuckySpriggull
         {
             if (ApplicationManager.IsHeadless) return;
             try { SoundEffect.FireworkExplosion.Resolve(context)?.PlayAtPosition(at); }
-            catch (Exception e) { MelonLogger.Warning("[The Lucky Spriggull] Couldn't play the firework sound: " + e.Message); }
+            catch (Exception e) { MelonLogger.Warning("Couldn't play the firework sound: " + e.Message); }
         }
     }
 }

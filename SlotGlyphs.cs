@@ -61,7 +61,7 @@ namespace LuckySpriggull
             }
             catch (Exception e)
             {
-                MelonLogger.Warning($"[The Lucky Spriggull] Couldn't make a smooth copy of {glyph.name}: {e.Message}");
+                MelonLogger.Warning($"Couldn't make a smooth copy of {glyph.name}: {e.Message}");
                 t = null;
             }
             smooth[glyph] = t;

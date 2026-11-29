@@ -23,7 +23,7 @@ namespace LuckySpriggull
     /// </summary>
     public sealed class Core : MelonMod
     {
-        public const string Version = "2.3.1";
+        public const string Version = "2.3.2";
 
         private MelonPreferences_Entry<string> payouts;
         private MelonPreferences_Entry<float> autoSpinSeconds;
@@ -204,7 +204,7 @@ namespace LuckySpriggull
                 {
                     if (other == null || other == this) continue;
                     string n = (other.Info?.Name ?? "") + " " + Path.GetFileName(other.MelonAssembly?.Location ?? "");
-                    if (n.IndexOf("Lucky", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Slot", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Spriggull", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (n.IndexOf("Lucky", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Slot", StringComparison.OrdinalIgnoreCase) >= 0)
                         LoggerInstance.Warning($"Another mod that looks like this one is loaded too: {other.Info?.Name} v{other.Info?.Version} ({Path.GetFileName(other.MelonAssembly?.Location ?? "?")}). " +
                                                "Two copies fight over the slot machine; remove the old one from Mods and restart.");
                 }
@@ -214,7 +214,7 @@ namespace LuckySpriggull
                     {
                         string name = Path.GetFileName(dll);
                         if (string.Equals(dll, file, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (name.IndexOf("LuckySlots", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("Spriggull", StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (name.IndexOf("LuckySlots", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("LuckySpriggull", StringComparison.OrdinalIgnoreCase) >= 0)
                             LoggerInstance.Warning($"Mods also has {name}: an old or second copy of this mod. Remove it and restart, or it can take over the slot machine.");
                     }
             }

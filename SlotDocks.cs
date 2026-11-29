@@ -298,12 +298,20 @@ namespace LuckySpriggull
                 dock.QuantityStored = count;
                 return null;
             }
+            string leftover = null;
+            if (dock.HasDockedPickup)
+            {
+                // A saved machine can load with an empty (0-coin) stack still in the dock. The game checks a big count
+                // against that stack's size limit and refuses it as Full, so remove the stack and dock a fresh one.
+                leftover = dock.DockedPickup.name;
+                dock.DockedPickup.Entity.SceneDestroy();
+            }
             NetworkEntity coin = SpawnHelper.SpawnUnchunked(CommonPrefabs.CoinPrefab, SpawnData.Default);
             if (coin == null || coin.CommonPickup == null) return "couldn't spawn a coin";
             PickupDock.AllowedResult r = coin.CommonPickup.DockInto(null, dock, count, isInstantMovementForced: true);
             if (r == PickupDock.AllowedResult.Ok) return null;
             coin.SceneDestroy();
-            return "the dock refused the coins: " + r;
+            return "the dock refused the coins: " + r + (leftover != null ? $", after removing an empty '{leftover}' stack" : "");
         }
 
         // ---------- donors ----------

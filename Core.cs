@@ -23,7 +23,7 @@ namespace LuckySpriggull
     /// </summary>
     public sealed class Core : MelonMod
     {
-        public const string Version = "2.3.0";
+        public const string Version = "2.3.1";
 
         private MelonPreferences_Entry<string> payouts;
         private MelonPreferences_Entry<float> autoSpinSeconds;
@@ -503,7 +503,9 @@ namespace LuckySpriggull
             string why = SlotDocks.SetCount(dock, SlotMachine.EncodePaytableRow(row, value));
             if (why != null)
             {
-                if (paytableWarned.Add(machine)) LoggerInstance.Warning($"Couldn't send the paytable to slot machine {id} ({why}). Players near it will see SERVER NEEDS UPDATE.");
+                // Each try spawns a coin, so wait a while before the next one.
+                paytableNext[machine] = new KeyValuePair<int, float>(step, now + 5f);
+                if (paytableWarned.Add(machine)) LoggerInstance.Warning($"Couldn't send the paytable to slot machine {id} ({why}). Players near it will see SERVER NEEDS UPDATE. Retrying every 5 s.");
             }
             else if (paytableSent.Add(machine))
             {
